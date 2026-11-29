@@ -225,6 +225,25 @@ def policy(path='/etc/laya-decoder/automatic.json'):
     return value
 
 
+def has_independent_examples(template):
+    samples, cases = template.get('samples'), template.get('cases')
+    if not isinstance(samples, list) or not 1 <= len(samples) <= 3:
+        return False
+    if any(not isinstance(s, str) or len(s) > 400 for s in samples):
+        return False
+    if not isinstance(cases, list) or not 2 <= len(cases) <= 64:
+        return False
+    for case in cases:
+        if not isinstance(case, dict) or set(case) != {'text', 'expected'}:
+            return False
+        text, expected = case['text'], case['expected']
+        if not isinstance(text, str) or len(text) > 2000 or text in samples:
+            return False
+        if expected is not None and (not isinstance(expected, str) or not 1 <= len(expected) <= 2000):
+            return False
+    return any(c['expected'] is None for c in cases) and any(c['expected'] is not None for c in cases)
+
+
 def prepare(state, allowed):
     state=Path(state);folder=state/'auto-templates';folder.mkdir(exist_ok=True)
     for p in sorted((state/'discovery').glob('*.json')):

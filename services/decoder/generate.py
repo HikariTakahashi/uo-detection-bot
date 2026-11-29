@@ -55,17 +55,23 @@ def advance(state,templates,image,transport=call,automatic=None,now=None):
             prompt=synthetic.prompt(t) if 'specification' in t else blind_prompt(t['samples'])
             validate_selector(t['selector'])
             if family!='discovered-'+digest(canonical(t['selector']))[:16]:raise ValueError('family selector mismatch')
-            if not isinstance(t['samples'],list) or not 1<=len(t['samples'])<=3 or any(not isinstance(v,str) or len(v)>400 for v in t['samples']):raise ValueError('sample bounds')
+            if not synthetic.has_independent_examples(t):
+                raise ValueError('valid shared samples and independent positive/rejection cases required')
             cases=t['cases']
-            if not isinstance(cases,list) or not 2<=len(cases)<=64 or any(set(c)!={'text','expected'} or not isinstance(c['text'],str) or len(c['text'])>2000 or (c['expected'] is not None and (not isinstance(c['expected'],str) or not 1<=len(c['expected'])<=2000)) for c in cases):raise ValueError('independent cases required')
-            if not any(c['expected'] is None for c in cases) or not any(c['expected'] is not None for c in cases):raise ValueError('positive/rejection cases required')
-            if any(c['text'] in t['samples'] for c in cases):raise ValueError('validation must be independent from shared samples')
             path=jobs/(family+'.json');sha=digest(canonical(t))
             job=read(path) if path.exists() else {'request_id':'luna-'+str(uuid.uuid4()),'state':'queued','template_sha256':sha}
+            if job['state'] == 'queued' and not job.get('source_review') and item.get('source_review'):
+                job['source_review'] = item['source_review']
             if job['template_sha256']!=sha:raise ValueError('submitted template changed')
             if job['state'] not in ('queued','submitted'):continue
             if job['state']=='queued':
-                if attempted>=(automatic['daily_jobs'] if automatic else 3):continue
+                if attempted >= (automatic['daily_jobs'] if automatic else 3):
+                    if job.get('reason') != 'request_limit':
+                        job['reason'] = 'request_limit'
+                        atomic(path, job)
+                    continue
+                if job.pop('reason', None) is not None:
+                    atomic(path, job)
                 if not transport('/v1/connection').get('send_enabled'):return
                 job.update(state='submitted',prompt_sha256=digest(prompt),submitted_at=now);atomic(path,job);attempted+=1
                 try:transport('/v1/jobs','POST',{'request_id':job['request_id'],'prompt':prompt,'share_approved':True})
@@ -74,6 +80,13 @@ def advance(state,templates,image,transport=call,automatic=None,now=None):
             except Exception:continue
             if reply.get('status') in ('ERROR','TIMEOUT'):
                 job['state']=reply['status'].lower();atomic(path,job);continue
+            if reply.get('request_id', job['request_id']) != job['request_id']:
+                raise ValueError('relay job identity mismatch')
+            if reply.get('status') in ('PENDING', 'QUEUED', 'SENT', 'RUNNING') and not job.get('confirmed'):
+                # submitted is saved before POST. Only a reply from the relay
+                # proves there is a request for other posts to share.
+                job['confirmed'] = True
+                atomic(path, job)
             if reply.get('status')!='REPLIED':continue
             verify_reply(reply,job['request_id'])
             atomic(state/'replies'/(job['request_id']+'.json'),reply)

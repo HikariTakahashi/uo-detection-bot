@@ -51,8 +51,11 @@ type adaptiveRecord struct {
 	NoticeDirty   bool              `json:"notice_dirty"`
 	Updated       time.Time         `json:"updated"`
 	Estimation    *estimationStatus `json:"-"`
+
+	generationVersion string // volatile; refresh waiting jobs once on restart
 }
 type adaptiveResult struct {
+	ReviewCode int               `json:"review_code,omitempty"`
 	Revision   string            `json:"revision"`
 	Release    string            `json:"release"`
 	Unknown    bool              `json:"unknown"`
@@ -75,6 +78,8 @@ type adaptiveReviews struct {
 	http     *http.Client
 	endpoint string
 	botID    string
+
+	generationVersion string // accessed by the serial review worker
 }
 
 func contentRevision(m *discordgo.Message) string {
@@ -234,6 +239,19 @@ func (a *adaptiveReviews) snapshot(id string) (adaptiveRecord, bool) {
 func unknownMessage(user string) string {
 	return fmt.Sprintf("冷笑の疑いがあるメッセージを検知しました！\n<@%s>さんのメッセージは現在審査中です！", user)
 }
+func generationMessage(code int, user string) string {
+	switch code {
+	case 1, 2, 3:
+		return fmt.Sprintf("**審査終了**\n<@%s>さんのメッセージは冷笑ではありませんでした。\nCode: %d", user, code)
+	case 4:
+		return fmt.Sprintf("**審査継続**\n<@%s>さんのメッセージは既に別のメッセージで審査中です！\nCode: 4", user)
+	case 5:
+		return fmt.Sprintf("**審査継続**\n<@%s>さんのメッセージは依頼上限に達したため、送信は保留中です。\n<@845282954636951583>、なんとかしろ！\nCode: 5", user)
+	default:
+		return ""
+	}
+}
+
 func resultMessage(label, user string, total uint64) string {
 	switch label {
 	case "mockery":
@@ -260,7 +278,14 @@ func queueReviewNotice(r *adaptiveRecord, content string) {
 
 func reviewMentions(r adaptiveRecord) *discordgo.MessageAllowedMentions {
 	users := []string{}
-	if r.Label == "uncertain" {
+	if strings.HasPrefix(r.Notice, "**審査終了**\n") || r.Notice == generationMessage(4, r.Author) {
+		users = append(users, r.Author)
+	} else if r.Notice == generationMessage(5, r.Author) {
+		users = append(users, r.Author)
+		if r.Author != productionApprover {
+			users = append(users, productionApprover)
+		}
+	} else if r.Label == "uncertain" {
 		users = append(users, "845282954636951583")
 	} else if r.Label == "mockery" || r.Label == "" {
 		users = append(users, r.Author)
@@ -278,7 +303,14 @@ func (a *adaptiveReviews) analyze(ctx context.Context, r adaptiveRecord) (adapti
 		words = append(words, w)
 	}
 	sort.Strings(words)
-	body, _ := json.Marshal(map[string]any{"text": r.Text, "revision": r.Revision, "words": words, "channel_id": r.Channel})
+	// Opaque per-post correlation stays on the Pi. Identical messages from two
+	// posts must still be distinguishable from a retry of the originating post.
+	key := sha256.Sum256([]byte("generation-review:" + r.ID))
+	created, err := discordgo.SnowflakeTimestamp(r.ID)
+	if err != nil {
+		return out, err
+	}
+	body, _ := json.Marshal(map[string]any{"text": r.Text, "revision": r.Revision, "words": words, "channel_id": r.Channel, "review_key": hex.EncodeToString(key[:]), "review_created": created.Unix()})
 	req, e := http.NewRequestWithContext(ctx, "POST", a.endpoint+"/analyze", bytes.NewReader(body))
 	if e != nil {
 		return out, e
@@ -305,6 +337,9 @@ func (a *adaptiveReviews) analyze(ctx context.Context, r adaptiveRecord) (adapti
 	if out.Label != "mockery" && out.Units != 0 {
 		return out, errors.New("invalid decoder count")
 	}
+	if out.ReviewCode != 0 && (out.ReviewCode < 1 || out.ReviewCode > 5 || !out.Unknown || out.Units != 0 || out.Estimation != nil) {
+		return out, errors.New("invalid generation review result")
+	}
 	if out.Estimation != nil && (!out.Estimation.valid() || !out.Unknown || out.Units != 0) {
 		return out, errors.New("invalid estimation result")
 	}
@@ -318,13 +353,15 @@ func (a *adaptiveReviews) release(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 	var h struct {
-		Status  string `json:"status"`
-		Release string `json:"release"`
+		Generation string `json:"generation"`
+		Status     string `json:"status"`
+		Release    string `json:"release"`
 	}
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if e != nil || resp.StatusCode != 200 || json.Unmarshal(raw, &h) != nil || h.Status != "ready" || len(h.Release) != 64 {
 		return "", errors.New("decoder not ready")
 	}
+	a.generationVersion = h.Generation
 	return h.Release, nil
 }
 
@@ -452,7 +489,8 @@ func (a *adaptiveReviews) process(ctx context.Context, s adaptiveClient, id, rel
 	if r.State == "waiting" && r.Release == release && r.Estimation != nil {
 		return a.refreshEstimation(ctx, s, r)
 	}
-	if r.State == "done" || (r.State == "waiting" && r.Release == release) {
+	jobChanged := r.State == "waiting" && r.Release == release && len(r.Families) > 0 && r.generationVersion != a.generationVersion
+	if r.State == "done" || (r.State == "waiting" && r.Release == release && !jobChanged) {
 		return nil
 	}
 	m, e := s.ChannelMessage(r.Channel, r.ID, discordgo.WithContext(ctx))
@@ -544,8 +582,9 @@ func (a *adaptiveReviews) process(ctx context.Context, s adaptiveClient, id, rel
 		a.mu.Unlock()
 		return nil
 	}
-	// The first unknown result always creates the pending notice without a count.
+	// Remember prior holds so a later ordinary classification can report the recheck.
 	wasHeld := current.State == "waiting" || current.Label == "uncertain" || strings.Contains(current.Notice, "現在審査中") || strings.HasPrefix(current.Notice, "**審査継続**") || strings.HasPrefix(current.Notice, "**再判定完了**")
+	current.generationVersion = a.generationVersion
 	current.Estimation = result.Estimation
 	if result.Estimation != nil {
 		current.State, current.Release, current.Label, current.Units = "waiting", result.Release, "uncertain", 0
@@ -557,7 +596,29 @@ func (a *adaptiveReviews) process(ctx context.Context, s adaptiveClient, id, rel
 		}
 		return a.notify(s, id)
 	}
-	if result.Unknown && !wasHeld {
+	if result.ReviewCode != 0 {
+		current.State, current.Label = "waiting", "uncertain"
+		if result.ReviewCode <= 3 {
+			total, err := a.detector.applyReview(id, r.Author, r.Revision, 0)
+			if err != nil {
+				a.mu.Unlock()
+				return err
+			}
+			current.State, current.Label, current.Total = "done", "other", total
+		}
+		current.Release, current.Units, current.Families = result.Release, 0, result.Families
+		notice := generationMessage(result.ReviewCode, r.Author)
+		if current.Notice != notice {
+			queueReviewNotice(&current, notice)
+		}
+	} else if result.Unknown && jobChanged && current.Release == result.Release {
+		// A change to a different family must not duplicate the pending reply.
+		current.Families = result.Families
+		if current.Notice == generationMessage(4, r.Author) || current.Notice == generationMessage(5, r.Author) {
+			current.Label = ""
+			queueReviewNotice(&current, unknownMessage(r.Author))
+		}
+	} else if result.Unknown && !wasHeld {
 		current.State = "waiting"
 		current.Release = result.Release
 		current.Families = result.Families

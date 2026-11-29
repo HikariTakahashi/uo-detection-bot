@@ -20,6 +20,7 @@ def cyclic(edges):
 def explore(text,decoders,image,max_depth=8,max_nodes=32,max_seconds=60,execute=evaluate,view=None):
     """Bounded graph search; terminal text, not decoder claims, is reclassified."""
     started=time.monotonic();queue=[(text,[])];seen={digest(text)};leaves={};edges=[];errors=[]
+    rejected_leaves = {}
     while queue:
         current,chain=queue.pop(0)
         if time.monotonic()-started>=max_seconds:return {'status':'budget','edges':edges,'errors':errors}
@@ -62,10 +63,17 @@ def explore(text,decoders,image,max_depth=8,max_nodes=32,max_seconds=60,execute=
         if not advanced:
             # A broad shape can contain another encoding. Rejection leaves it
             # available to the discovery controller; legacy explicit formats fail.
-            if all(r.get('selector',{}).get('kind')=='shape' for r,_ in matched):leaves[current]=chain
-            else:errors.append({'input_sha256':digest(current),'error':'no_decoder_accepted'})
+            if all(r.get('selector',{}).get('kind')=='shape' for r,_ in matched):
+                leaves[current]=chain
+                if matched:
+                    rejected_leaves[current] = [r['family'] for r,_ in matched]
+            else:errors.append({'input_sha256':digest(current),'error':'no_decoder_accepted',
+                                'families':[r['family'] for r,_ in matched]})
     if cyclic(edges):return {'status':'cycle','edges':edges,'errors':errors}
     if errors:return {'status':'invalid','edges':edges,'errors':errors}
     if len(leaves)!=1:return {'status':'ambiguous' if leaves else 'cycle','edges':edges,'errors':errors,'candidates':list(leaves)}
     body,chain=next(iter(leaves.items()))
-    return {'status':'terminal','text':body,'chain':chain,'edges':edges,'errors':errors}
+    result = {'status':'terminal','text':body,'chain':chain,'edges':edges,'errors':errors}
+    if body in rejected_leaves:
+        result['rejected_families'] = rejected_leaves[body]
+    return result

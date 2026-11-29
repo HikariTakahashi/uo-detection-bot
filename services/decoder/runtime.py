@@ -20,6 +20,7 @@ from adaptive.discovery import candidate, dispatch
 from adaptive.engine import explore
 from adaptive.registry import Registry
 import synthetic
+import generation_review
 import estimation
 
 
@@ -39,7 +40,7 @@ class Runtime:
         self.helper=ROOT/'discord-bot-linux-arm64'
         self.policy=digest(canonical([digest(p.read_bytes()) for p in (
             ROOT/'experiments/laya/production_policy.py', Path(__file__),
-            ROOT/'services/decoder/synthetic.py',
+            ROOT/'services/decoder/synthetic.py', ROOT/'services/decoder/generation_review.py',
             ROOT/'services/decoder/estimation.py',
             ROOT/'experiments/laya/luna_decoder/adaptive/estimation_reply.py',
             ROOT/'experiments/laya/luna_decoder/adaptive/engine.py',
@@ -81,7 +82,7 @@ class Runtime:
         status=estimation.Queue(self.state.parent).enqueue(text,value['revision'],release,channel_id=value['channel_id'],derived=text!=value['text'])
         return self.estimate_status(status['id']) if status else None
 
-    def prepare_candidates(self,text,registry,release):
+    def prepare_candidates(self,text,registry,release,source_review=None):
         inference=synthetic.infer_chain(text)
         records=registry.active();pending=[]
         for plan in inference['plans']:
@@ -95,11 +96,22 @@ class Runtime:
             path=self.state.parent/'discovery'/(plan['family']+'.json')
             value={**plan,'state':'awaiting_public_samples','release':release}
             previous=read(path) if path.exists() else None
+            owner = source_review
+            if previous and previous['state'] != 'known_rejection':
+                owner = previous.get('source_review') or source_review
+            if owner:
+                value['source_review'] = owner
             if previous!=value:atomic(path,value)
         return sorted(set(pending)),inference['state']
 
     def analyze(self,value):
-        if set(value)-{'text','revision','words','channel_id'} or not {'text','revision','words'}<=set(value):raise ValueError('invalid fields')
+        source_review = value.get('review_key')
+        if source_review is not None and (not isinstance(source_review,str) or not re.fullmatch('[a-f0-9]{64}',source_review)):
+            raise ValueError('invalid local review key')
+        created_at = value.get('review_created', 0)
+        if type(created_at) is not int or created_at < 0:
+            raise ValueError('invalid local review timestamp')
+        if set(value)-{'text','revision','words','channel_id','review_key','review_created'} or not {'text','revision','words'}<=set(value):raise ValueError('invalid fields')
         if 'channel_id' in value and (not isinstance(value['channel_id'],str) or not re.fullmatch('[0-9]{17,20}',value['channel_id'])):raise ValueError('invalid channel')
         text,revision,words=value['text'],value['revision'],value['words']
         if not isinstance(text,str) or not 1<=len(text)<=2000 or not re.fullmatch('[a-f0-9]{64}',revision):raise ValueError('input bounds')
@@ -109,6 +121,18 @@ class Runtime:
         # a deterministic restoration already available in the approved registry.
         kwargs={} if self.execute is None else {'execute':self.execute}
         result={'revision':revision,'release':release,'unknown':False,'label':'uncertain','units':0,'families':[]}
+        def unknown(families=(), *, rejected=(), fallback=0, estimate_text=None):
+            result['unknown'] = True
+            result['families'] = sorted(set(families))
+            if estimate_text is not None:
+                status = self.queue_unknown(estimate_text, value, release)
+                if status:
+                    result['estimation'] = status
+                    return result
+            result['review_code'] = generation_review.decision(
+                self.state.parent, result['families'], records, source_review, created_at, rejected, fallback)
+            return result
+
         views={}
         def view(body):
             if body not in views:
@@ -120,42 +144,61 @@ class Runtime:
             return views[body]
         graph=explore(text,records,self.image,view=view,**kwargs)
         if graph['status']!='terminal':
-            result['unknown']=True
-            for body in graph.get('candidates',[])[:8]:
-                pending,_=self.prepare_candidates(body,registry,release)
-                result['families'].extend(pending)
-            result['families']=sorted(set(result['families']))
-            status=self.queue_unknown(text,value,release)
-            if status:result['estimation']=status
-            return result
+            families = []
+            candidates = graph.get('candidates', [])
+            for body in candidates:
+                pending,_ = self.prepare_candidates(body,registry,release,source_review)
+                families.extend(pending)
+            errors = graph.get('errors', [])
+            rejected = set()
+            if errors and all(e.get('error') == 'no_decoder_accepted' for e in errors):
+                rejected = {f for e in errors for f in e.get('families', [])} - set(families)
+                families.extend(rejected)
+            # A timeout, execution error, cycle or exhausted search cannot prove
+            # that there are no candidates. Keep those existing technical holds.
+            fallback = 0
+            if graph['status'] == 'ambiguous' and not families and not any(
+                    synthetic.explicit_candidate(t) or candidate(t) for t in [text, *candidates]):
+                fallback = 2
+            return unknown(families, rejected=rejected, fallback=fallback, estimate_text=text)
         body=graph['text']
         if any(ord(c)<32 and c not in '\n\t' for c in body):
-            result['unknown']=True;return result
+            return unknown(fallback=2)
         fixed=view(body)
-        if fixed['blocked']:return {**result,'unknown':True}
+        if fixed['blocked']:return unknown()
         if fixed['literal_units']:
             return {**result,'label':'mockery','units':fixed['literal_units']}
-        pending,inference_state=self.prepare_candidates(body,registry,release)
-        if pending or inference_state=='ambiguous_candidates':return {**result,'unknown':True,'families':pending}
+        pending,inference_state=self.prepare_candidates(body,registry,release,source_review)
+        if pending or inference_state=='ambiguous_candidates':return unknown(pending)
         status=self.queue_unknown(body,value,release)
         if status:return {**result,'unknown':True,'estimation':status}
         detection=self.predict('detect',{'text':body,'words':words})
         c=synthetic.explicit_candidate(body) or candidate(body,detection['suspected'])
         # A model suspicion or technical hold alone is not format evidence.
         # Without a concrete candidate, use the target-aware ordinary judgment.
+        rejected = set(graph.get('rejected_families', []))
         if c:
-            matched=[r for r in records if dispatch(r,body) is not None]
-            result['unknown']=True
-            result['families']=[c['family']]
+            matched = any(r.get('selector') == c['selector'] and dispatch(r, body) is not None
+                          for r in records)
+            if matched:
+                rejected.add(c['family'])
             # Never send a real message or its reversible encoding to Luna.
-            # Discovery persists only the selector. Public synthetic samples
-            # and independent contracts are approved separately by operators.
+            # The local discovery record links a format to its first review.
+            # The relay only receives the approved synthetic template.
             path=self.state.parent/'discovery'/(c['family']+'.json')
-            if not path.exists():
-                atomic(path,{'family':c['family'],'selector':c['selector'],
-                     'state':'known_rejection' if matched else 'awaiting_public_samples',
-                     'release':release})
-            return result
+            discovery = generation_review.optional(path)
+            if discovery is None:
+                discovery = {'family':c['family'],'selector':c['selector'],
+                             'state':'known_rejection' if matched else 'awaiting_public_samples',
+                             'release':release}
+                if source_review:
+                    discovery['source_review'] = source_review
+                atomic(path, discovery)
+            elif source_review and not discovery.get('source_review'):
+                atomic(path, {**discovery, 'source_review':source_review})
+            return unknown(rejected | {c['family']}, rejected=rejected)
+        if rejected:
+            return unknown(rejected, rejected=rejected)
         judgment=self.predict('judge',{'text':body,'words':words})
         if judgment.get('label') not in ('mockery','other','uncertain') or type(judgment.get('units')) is not int or not 0<=judgment['units']<=2000:raise ValueError('invalid judgment')
         if judgment['label']!='mockery' and judgment['units']!=0:raise ValueError('invalid units')
@@ -191,7 +234,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,FileNotFoundError):self.respond(404,{})
             return
         if self.path!='/health':self.respond(404,{});return
-        try:self.respond(200,{'status':'ready','release':self.server.runtime.release()})
+        try:self.respond(200,{'status':'ready','release':self.server.runtime.release(),
+                              'generation':generation_review.version(self.server.runtime.state.parent)})
         except Exception:self.respond(503,{'status':'not_ready'})
     def do_POST(self):
         if self.path not in ('/analyze','/estimate'):self.respond(404,{});return
