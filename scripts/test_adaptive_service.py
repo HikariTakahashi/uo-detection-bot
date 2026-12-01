@@ -43,6 +43,28 @@ class ProductionPolicyTests(unittest.TestCase):
     def test_quotes_and_explanations_not_counted(self):
         for text in ['「うおw」を引用','うおwの意味','https://example.com/うおw']:
             self.assertEqual(policy.judge(FakeClassifier([]),text,['うお']),{'label':'other','units':0})
+
+    def test_excluded_spellings_are_target_free(self):
+        words = json.loads((ROOT / 'detection.config.example.json').read_text())['words']
+        for text in (*policy.EXCLUDED_WORDS, 'ウォッカを注文した', 'ウォッカとウォッチを買った'):
+            with self.subTest(text=text):
+                detection = policy.detect(FakeClassifier(['B']), text, words)
+                self.assertFalse(detection['has_authored_target'])
+                self.assertEqual(policy.judge(None, text, words), {'label': 'other', 'units': 0})
+
+    def test_excluded_spellings_preserve_other_occurrences(self):
+        words = ['ウォッ', 'ウォ', 'うお']
+        for text in ('ウォッカ、ウォッw', 'ウォッカ。うおw'):
+            with self.subTest(text=text):
+                self.assertEqual(policy.judge(FakeClassifier(['A']), text, words), {'label': 'mockery', 'units': 1})
+        self.assertEqual(policy.authored('うぉっか', words)[1], [(0, 3)])
+
+    def test_excluded_suffix_cannot_trigger_laughter_policy(self):
+        classifier = FakeClassifier(['C'])
+        result = policy.judge(classifier, 'うお、それは無理。シラウオw', ['うお'])
+        self.assertEqual(result, {'label': 'uncertain', 'units': 0})
+        self.assertEqual(classifier.agent.states, [{'投稿': '  、それは無理。しらうおw'}])
+
     def test_configured_words_and_mixed_clauses(self):
         self.assertEqual(policy.judge(FakeClassifier(['A','B']),'うおw。どわー、よくできたね！',['うお','どわー']),{'label':'mockery','units':1})
         self.assertEqual(policy.judge(FakeClassifier(['A']),'独自語w',['独自語']),{'label':'mockery','units':1})
@@ -70,6 +92,27 @@ class RuntimeTests(unittest.TestCase):
         r=runtime.Runtime(Path(path)/'current','sha256:'+'0'*64,predict=predict,fixed=lambda text,words:{'candidates':[],'literal_units':0})
         r.snapshot=lambda:('a'*64,FakeRegistry(records))
         return r
+
+    def test_excluded_word_is_dismissed_in_plain_and_restored_text(self):
+        words = ['ウォッ', 'ウォ']
+        body = 'ウォッカ'
+        encoded = '%E3%82%A6%E3%82%A9%E3%83%83%E3%82%AB'
+        with tempfile.TemporaryDirectory() as tmp:
+            def predict(route, value):
+                if route == 'detect':
+                    return policy.detect(FakeClassifier(['B']), value['text'], value['words'])
+                return policy.judge(None, value['text'], value['words'])
+
+            r = self.setup_runtime(tmp, [], predict)
+            r.fixed = lambda text, words: {
+                'candidates': [body] if text == encoded else [],
+                'literal_units': 0,
+            }
+            for text in (body, encoded):
+                with self.subTest(text=text):
+                    result = r.analyze({'text': text, 'revision': 'b' * 64, 'words': words})
+                    self.assertEqual((result['unknown'], result['label'], result['units']), (False, 'other', 0))
+
     def test_short_padded_base64_dispatch(self):
         self.assertEqual(shape('dW93dw=='),'ascii-alnum-token')
         self.assertEqual(dispatch({'selector':{'kind':'shape','value':'ascii-alnum-token'}},'dW93dw=='),'dW93dw==')
