@@ -125,6 +125,68 @@ func TestAdaptivePendingReleaseExactlyOnce(t *testing.T) {
 		t.Fatal("restart duplicate")
 	}
 }
+func TestAdaptiveReleaseRecheckScope(t *testing.T) {
+	a, f, out := reviewSetup(t)
+	runReview(t, a, f, out.Release)
+	selected, _ := a.snapshot(reviewID)
+	const excludedID = "123456789012345679"
+	excluded := selected
+	excluded.ID, excluded.ReplyID = excludedID, ""
+	if err := a.save(excluded); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Release = strings.Repeat("b", 64)
+	config := adaptiveConfig{
+		Enabled:      true,
+		RecheckScope: &releaseRecheckScope{Release: out.Release, MessageIDs: []string{reviewID}},
+	}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(a.dir), "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a = reloadReview(t, a)
+	out.Unknown, out.Label, out.Units = false, "mockery", 2
+
+	f.source.ID = excludedID
+	fetches := f.fetches
+	if err := a.process(context.Background(), f, excludedID, out.Release); err != nil {
+		t.Fatal(err)
+	}
+	if f.fetches != fetches || f.sends != 1 {
+		t.Fatal("unselected hold reached Discord")
+	}
+	if err := a.edit(&discordgo.MessageUpdate{Message: f.source}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.process(context.Background(), f, excludedID, out.Release); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := a.snapshot(excludedID); record.State != "waiting" || record.Release != excluded.Release || f.sends != 1 {
+		t.Fatal("unchanged unselected hold was rejudged", record)
+	}
+
+	f.source.ID = reviewID
+	runReview(t, a, f, out.Release)
+	a = reloadReview(t, a)
+	runReview(t, a, f, out.Release)
+	if record, _ := a.snapshot(reviewID); record.State != "done" || record.Units != 2 || a.detector.counts[reviewUser] != 9 || f.sends != 2 {
+		t.Fatal("selected post did not resolve once", record)
+	}
+
+	f.source.ID = excludedID
+	out.Release = strings.Repeat("c", 64)
+	if err := a.process(context.Background(), f, excludedID, out.Release); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := a.snapshot(excludedID); record.State != "done" || record.Units != 2 || a.detector.counts[reviewUser] != 11 || f.sends != 3 {
+		t.Fatal("scope affected a future release", record)
+	}
+}
+
 func TestAdaptiveAmbiguousSendReconciles(t *testing.T) {
 	a, f, out := reviewSetup(t)
 	f.failSend = true

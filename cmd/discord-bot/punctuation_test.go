@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -32,10 +33,15 @@ func TestPunctuatedReactionBoundaries(t *testing.T) {
 }
 
 func TestPunctuatedReactionCountsWithoutReview(t *testing.T) {
-	for text, units := range map[string]uint64{"うぉ？": 1, "どわー！？！？": 1, "うおうお！！": 2, "うぉうぉ": 2, "うぉ うぉ": 2, "うぉ　うぉ？！": 2} {
+	for text, units := range map[string]uint64{
+		"うぉ？": 1, "どわー！？！？": 1, "うおうお！！": 2,
+		"うぉうぉ": 2, "うぉ うぉ": 2, "うぉ　うぉ？！": 2,
+		"♓️♓️": 2, "♓ ♓️？！": 2, strings.Repeat("♓️", 22): 22,
+	} {
 		t.Run(text, func(t *testing.T) {
 			d := testDetector(t)
 			d.words["うぉ"] = true
+			d.words["♓️"] = true
 			s := testShadow(t)
 			s.detector = d
 			m := testMessage(text)
@@ -64,10 +70,13 @@ func TestPunctuatedHeldReactionResolvesOnce(t *testing.T) {
 		"うぉ？": 1, "うおうお！！": 2,
 		"%E3%81%86%E3%81%89%E3%81%86%E3%81%89":  2,
 		"%E3%81%86%E3%81%89 %E3%81%86%E3%81%89": 2,
+		"♓️♓️":                                  2, strings.Repeat("♓️", 22): 22,
+		url.PathEscape("♓️ ♓"): 2,
 	} {
 		t.Run(text, func(t *testing.T) {
 			a, f, out := reviewSetup(t)
 			a.detector.words["うぉ"] = true
+			a.detector.words["♓️"] = true
 			f.source.Content = text
 			r, _ := a.snapshot(reviewID)
 			r.Text, r.Revision = text, contentRevision(f.source)
@@ -78,9 +87,10 @@ func TestPunctuatedHeldReactionResolvesOnce(t *testing.T) {
 			runReview(t, a, f, out.Release)
 			oldNotice := f.replies[0].Content
 			a = reloadReview(t, a)
-			view := fixedView(text, []string{"うお", "うぉ"})
+			words := []string{"うお", "うぉ", "♓️"}
+			view := fixedView(text, words)
 			if view.LiteralUnits == 0 && len(view.Candidates) == 1 {
-				view = fixedView(view.Candidates[0], []string{"うお", "うぉ"})
+				view = fixedView(view.Candidates[0], words)
 			}
 			if view.LiteralUnits != units {
 				t.Fatal("helper did not resolve held reaction", view)

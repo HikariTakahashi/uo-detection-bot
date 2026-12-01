@@ -7,7 +7,7 @@ import (
 )
 
 func TestRepetitionCountBoundaries(t *testing.T) {
-	words := []string{"uo", "うお", "どわー", "ワオ", "♓", "うぉ", "u", "o"}
+	words := []string{"uo", "うお", "どわー", "ワオ", "うぉ", "u", "o"}
 	for text, want := range map[string]uint64{
 		"uouo": 2, "uououo": 3, "うおうお": 2, "uoＵＯウオ": 3,
 		"うぉうぉ": 2, "うぉ うぉ": 2, "うぉ　うぉ": 2, "uo uo": 2,
@@ -20,7 +20,7 @@ func TestRepetitionCountBoundaries(t *testing.T) {
 	}
 	for _, text := range []string{
 		"", "uo", "うお", "uou", "uouou", "duououo", "uououox", "uououow", "uoどわー",
-		"ワオワオ", "♓♓", "ｳｵｳｵ", "uuoo", "uo\nuo", " uouo", "uouo\n",
+		"ワオワオ", "♓♓", "♓️♓️", "ｳｵｳｵ", "uuoo", "uo\nuo", " uouo", "uouo\n",
 		"うぉ", "うぉ ", "うぉ　", "うぉうぉ ", "うぉうぉ　", "　うぉうぉ",
 		"u o uo", "u　o uo", "う ぉうぉ", "うぉ\tうぉ", "うぉ\rうぉ",
 		"うぉ\u00a0うぉ", "うぉ\u2003うぉ", "うぉ　う", "うぉ うぉ ありがとう",
@@ -42,6 +42,24 @@ func TestRepetitionCountBoundaries(t *testing.T) {
 	}
 	if repetitionCount("うぉ ウォ", []string{"ウォ"}) != 2 || repetitionCount("うおうお", []string{"うぉ"}) != 0 {
 		t.Fatal("small kana must remain a distinct configured form")
+	}
+}
+
+func TestPiscesRepetitionBoundaries(t *testing.T) {
+	for _, word := range []string{"♓", "♓️"} {
+		words := []string{word, "uo"}
+		for text, want := range map[string]uint64{
+			"♓♓": 2, "♓️♓️": 2, "♓♓️♓": 3, "♓️ ♓　♓️": 3,
+			"♓": 0, "♓️": 0, "♓uo": 0, "uo♓️": 0,
+			"♓️♓️の意味": 0, "「♓️♓️」": 0, "`♓️♓️`": 0, "> ♓️♓️": 0,
+			"https://example.com/♓️♓️": 0, "♓️♓️ https://example.com": 0,
+			" ♓️♓️": 0, "♓️♓️　": 0, "♓️\t♓️": 0, "♓️\n♓️": 0,
+			"♓\uFE0E♓": 0, "♓️\uFE0F♓": 0, "♓ \uFE0F♓": 0,
+		} {
+			if got := repetitionCount(text, words); got != want {
+				t.Errorf("with %q registered, %q counted %d words, want %d", word, text, got, want)
+			}
+		}
 	}
 }
 

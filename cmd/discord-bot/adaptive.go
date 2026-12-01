@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,7 +26,13 @@ import (
 )
 
 type adaptiveConfig struct {
-	Enabled bool `json:"enabled"`
+	Enabled      bool                 `json:"enabled"`
+	RecheckScope *releaseRecheckScope `json:"release_recheck,omitempty"`
+}
+
+type releaseRecheckScope struct {
+	Release    string   `json:"release"`
+	MessageIDs []string `json:"message_ids"`
 }
 type adaptiveRecord struct {
 	CancelPending bool              `json:"cancel_pending"`
@@ -78,6 +85,7 @@ type adaptiveReviews struct {
 	http     *http.Client
 	endpoint string
 	botID    string
+	recheck  *releaseRecheckScope
 
 	generationVersion string // accessed by the serial review worker
 }
@@ -105,10 +113,22 @@ func newAdaptive(config, dir string, d *detector) (*adaptiveReviews, error) {
 	if !c.Enabled {
 		return nil, nil
 	}
+	if scope := c.RecheckScope; scope != nil {
+		digest, err := hex.DecodeString(scope.Release)
+		if err != nil || len(digest) != sha256.Size || strings.ToLower(scope.Release) != scope.Release || len(scope.MessageIDs) == 0 {
+			return nil, errors.New("invalid release recheck scope")
+		}
+		for _, id := range scope.MessageIDs {
+			if !isSnowflake(id) {
+				return nil, errors.New("invalid release recheck message ID")
+			}
+		}
+	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	a := &adaptiveReviews{dir: dir, records: map[string]adaptiveRecord{}, detector: d, http: &http.Client{Timeout: 90 * time.Second}, endpoint: "http://127.0.0.1:8767"}
+	a.recheck = c.RecheckScope
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -490,7 +510,9 @@ func (a *adaptiveReviews) process(ctx context.Context, s adaptiveClient, id, rel
 		return a.refreshEstimation(ctx, s, r)
 	}
 	jobChanged := r.State == "waiting" && r.Release == release && len(r.Families) > 0 && r.generationVersion != a.generationVersion
-	if r.State == "done" || (r.State == "waiting" && r.Release == release && !jobChanged) {
+	skipReleaseRecheck := a.recheck != nil && a.recheck.Release == release && r.Release != release &&
+		!slices.Contains(a.recheck.MessageIDs, id)
+	if r.State == "done" || (r.State == "waiting" && (skipReleaseRecheck || r.Release == release && !jobChanged)) {
 		return nil
 	}
 	m, e := s.ChannelMessage(r.Channel, r.ID, discordgo.WithContext(ctx))
@@ -508,7 +530,7 @@ func (a *adaptiveReviews) process(ctx context.Context, s adaptiveClient, id, rel
 	}
 	if contentRevision(m) == r.Revision && r.State == "queued" && r.Release != "" {
 		final := r.Label == "mockery" || r.Label == "other"
-		if final || r.Release == release {
+		if final || r.Release == release || skipReleaseRecheck {
 			a.mu.Lock()
 			current := a.records[id]
 			if current.State == "queued" && current.Epoch == r.Epoch && current.Revision == r.Revision {

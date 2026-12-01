@@ -253,10 +253,8 @@ func (d *detector) handleMessage(s messageClient, event *discordgo.MessageCreate
 	return d.countAndReply(s, event.Author.ID, event.Reference(), increment, false)
 }
 
-// repetitionCount only accepts a whole message made of two or more
-// configured uo/うお/うぉ forms, optionally separated by half/full-width spaces.
-// It deliberately does not split arbitrary detection
-// words, so a word sequence cannot turn ordinary prose into a detection.
+// repetitionCount checks the whole message against the repeated reactions
+// enabled by this detector's vocabulary.
 func (d *detector) repetitionCount(content string) uint64 {
 	words := make([]string, 0, len(d.words))
 	for word := range d.words {
