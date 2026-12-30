@@ -44,6 +44,11 @@ class ProductionPolicyTests(unittest.TestCase):
         for text in ['「うおw」を引用','うおwの意味','https://example.com/うおw']:
             self.assertEqual(policy.judge(FakeClassifier([]),text,['うお']),{'label':'other','units':0})
 
+    def test_go_exclusions_match_production_policy(self):
+        embedded = (ROOT / 'cmd/discord-bot/excluded_words.txt').read_text(encoding='utf-8')
+        self.assertEqual(embedded.splitlines(), list(policy.EXCLUDED_WORDS),
+                         'Run go generate ./cmd/discord-bot after changing the exclusion list')
+
     def test_excluded_spellings_are_target_free(self):
         words = json.loads((ROOT / 'detection.config.example.json').read_text())['words']
         for text in (*policy.EXCLUDED_WORDS, 'ウォッカを注文した', 'ウォッカとウォッチを買った'):

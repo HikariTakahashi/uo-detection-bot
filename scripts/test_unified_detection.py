@@ -173,6 +173,12 @@ class UnifiedDetectionTests(unittest.TestCase):
             def unavailable(*args):raise AssertionError('repeated reaction reached model inference')
             r.predict=unavailable
             for body,units in [('うぉうぉ',2),('うぉ うぉ',2),('うぉ　うぉ',2),
+                               ('䲜䲜䲜',3),('どわー　どわー！',2),
+                               ('うお䲜どわー',3),(' うお 䲜\nどわー　',3),('♓️ ♓ ♓️ ',3),
+                               ('うお すごい うお',2),('うおすごいうお',2),('うおうお すごい うおうお',4),
+                               ('うぉ うぉ ありがとう',2),(' うぉうぉ',2),('うぉうぉ　',2),
+                               ('うぉ\nうぉ',2),('うぉ\tうぉ',2),('\nうお！？\n',1),('\r\nうお\r\nどわー\r\n',2),
+                               ('うお座とウォッカ、うおとどわー',2),
                                ('うお うぉuo！！',3),('ウォ 　うぉ？！',2)]:
                 texts=[body,synthetic.encode('percent',body),synthetic.encode('unicode',body),
                        synthetic.encode('base32',body),
@@ -182,7 +188,7 @@ class UnifiedDetectionTests(unittest.TestCase):
                     texts.append('%E3%81%86%E3%81%89 %E3%81%86%E3%81%89')
                 for text in texts:
                     with self.subTest(text=text):
-                        result=r.analyze({**self.request(text),'words':['うお','うぉ','uo']})
+                        result=r.analyze({**self.request(text),'words':['うお','うぉ','uo','䲜','どわー','♓️','ウォッ']})
                         self.assertEqual((result['unknown'],result['label'],result['units'],result['families']),
                                          (False,'mockery',units,[]))
             self.assertEqual(seen,[])
@@ -195,9 +201,9 @@ class UnifiedDetectionTests(unittest.TestCase):
                 seen.append((route,value['text']))
                 return {'suspected':False} if route=='detect' else {'label':'other','units':0}
             r.predict=predict
-            for body,words in [('うぉ うぉ ありがとう',['うぉ']),('「うぉ うぉ」',['うぉ']),
-                               ('うぉ\nうぉ',['うぉ']),('うぉ\tうぉ',['うぉ']),
-                               (' うぉうぉ',['うぉ']),('うぉうぉ　',['うぉ']),
+            for body,words in [('うぉ ありがとう',['うぉ']),('「うぉ うぉ」',['うぉ']),
+                               ('うおすごい',['うお']),('うお座ですごいうお',['うお']),
+                               ('「うお」 䲜',['うお','䲜']),('ウォッカ、うお',['ウォッ','うお']),
                                ('うぉうぉ',['うお']),('うおうお',['うぉ'])]:
                 for text in [body,synthetic.encode('percent',body),synthetic.encode('base32',body)]:
                     with self.subTest(text=text,words=words):

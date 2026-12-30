@@ -81,7 +81,7 @@ func TestLaughterCountsOnlyValidatedAIResultsAndDeduplicatesAfterRestart(t *test
 	if err := d.handleIncoming(sends, s, testMessage("うお")); err != nil {
 		t.Fatal(err)
 	}
-	for i, body := range []string{"うおw", "ウオｗｗ！うおw", "『うおw』は表記の説明です", "うおｗ判断困難", "うおｗ切り捨て", "うおｗ旧版", "うおｗ停止中"} {
+	for i, body := range []string{"うおw", "ウオｗｗ！それは無理", "『うおw』は表記の説明です", "うおｗ判断困難", "うおｗ切り捨て", "うおｗ旧版", "うおｗ停止中"} {
 		m := testMessage(body)
 		m.ID = fmt.Sprintf("%018d", i+1000)
 		before := len(sends.messages)
@@ -119,7 +119,7 @@ func TestLaughterCountsOnlyValidatedAIResultsAndDeduplicatesAfterRestart(t *test
 		}
 	}
 	d, s = reload()
-	for i, body := range []string{"うおw", "ウオｗｗ！うおw"} {
+	for i, body := range []string{"うおw", "ウオｗｗ！それは無理"} {
 		m := testMessage(body)
 		m.ID = fmt.Sprintf("%018d", i+1000)
 		if err := d.handleIncoming(sends, s, m); err != nil || len(s.laughter) != 1 {

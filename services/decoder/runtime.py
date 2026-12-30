@@ -162,7 +162,7 @@ class Runtime:
                 fallback = 2
             return unknown(families, rejected=rejected, fallback=fallback, estimate_text=text)
         body=graph['text']
-        if any(ord(c)<32 and c not in '\n\t' for c in body):
+        if any(ord(c)<32 and c not in '\r\n\t' for c in body):
             return unknown(fallback=2)
         fixed=view(body)
         if fixed['blocked']:return unknown()

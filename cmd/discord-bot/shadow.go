@@ -87,7 +87,7 @@ func loadShadowConfig(path string) (shadowConfig, error) {
 	return c, nil
 }
 
-var shadowURL = regexp.MustCompile(`(?i)(https?://|www\.)[^\s<>"『』「」【】、。！？]+`)
+var shadowURL = regexp.MustCompile(`(?i)(https?://|www\.)[^\s\p{Z}<>"『』「」【】、。！？]+`)
 
 func shadowClean(text string) string { return strings.TrimSpace(shadowURL.ReplaceAllString(text, " ")) }
 func shadowNormalize(text string) string {
@@ -174,10 +174,9 @@ func (s *shadowCollector) enqueue(event *discordgo.MessageCreate) bool {
 	if !isSnowflake(m.ID) || !isSnowflake(m.GuildID) || m.Author == nil || m.Author.Bot || m.WebhookID != "" || m.Content == "" {
 		return false
 	}
-	// The normal detector owns repetitions and punctuation-only reactions.
-	// Preserve sampling of existing exact words, but do not enqueue the newly
-	// accepted reactions for a second AI judgment or review record.
-	if s.detector.repetitionCount(m.Content) > 0 || (!s.exactWords[m.Content] && s.detector.literalCount(m.Content) > 0) {
+	// Sample legacy exact matches only. Never send a multi-hit post to
+	// another counter, even if the whole string is itself a configured word.
+	if n := s.detector.literalCount(m.Content); n > 1 || (n == 1 && !s.exactWords[m.Content]) {
 		return false
 	}
 	canCount := s.config.CountLaughter && s.detector.eligibleMessage(event)
@@ -186,7 +185,7 @@ func (s *shadowCollector) enqueue(event *discordgo.MessageCreate) bool {
 		return false
 	}
 	decoded := s.detector.transformedText(m.Content)
-	// The same exact/repetition rules own a recovered whole-message reaction.
+	// The same rules apply to restored text.
 	// Keep that deterministic behavior available even when AI is disabled.
 	if decoded != "" && s.detector.literalCount(decoded) > 0 {
 		return false

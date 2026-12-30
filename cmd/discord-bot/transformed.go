@@ -37,10 +37,10 @@ func validDecodedText(text string) bool {
 // Only candidate selection uses this count; it never becomes a counter delta.
 // Latin fragments in identifiers are excluded. Japanese usage stays with AI.
 func transformedWordHits(text string, words []string) int {
-	text = shadowNormalize(text)
 	if n := repetitionCount(text, words); n > 0 {
 		return int(n)
 	}
+	text = shadowNormalize(text)
 	hits := 0
 	for _, word := range words {
 		if word == "" {
@@ -278,20 +278,13 @@ func (d *detector) transformedText(text string) string {
 }
 
 func (d *detector) literalCount(text string) uint64 {
-	// Keep existing whole-message matches, including explicitly configured
-	// punctuation. Otherwise allow only a trailing run of question/exclamation
-	// marks; whitespace, quotations and surrounding prose remain significant.
-	if n := d.bareLiteralCount(text); n > 0 {
-		return n
-	}
-	return d.bareLiteralCount(strings.TrimRight(text, "?!？！"))
-}
-
-func (d *detector) bareLiteralCount(text string) uint64 {
+	// Multiple authored occurrences take precedence over a single configured
+	// spelling. A lone word in prose still goes through the context classifier.
 	if n := d.repetitionCount(text); n > 0 {
 		return n
 	}
-	if d.words[text] {
+	trimmed := strings.TrimSpace(text)
+	if d.words[text] || d.words[trimmed] || d.words[strings.TrimRight(trimmed, "?!？！")] {
 		return 1
 	}
 	return 0

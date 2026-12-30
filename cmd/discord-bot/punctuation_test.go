@@ -19,9 +19,9 @@ func TestPunctuatedReactionBoundaries(t *testing.T) {
 		"うお": 1, "うおうお": 2,
 		"": 0, "！？": 0, "うぉ？本当？": 0, "うぉ？です": 0,
 		"「うぉ？」": 0, "`うぉ？`": 0, "> うぉ？": 0,
-		" うぉ？": 0, "うぉ？ ": 0, "うぉ？\n": 0, "うぉ ？": 0,
+		" うぉ？": 1, "うぉ？ ": 1, "うぉ？\n": 1, "うぉ ？": 0,
 		"？うぉ": 0, "うぉ。": 0, "うぉ…？": 0, "うぉ‼": 0,
-		"未登録？": 0, "うお？うお": 0, "うぉ うぉ ？": 0,
+		"未登録？": 0, "うお？うお": 2, "うぉ うぉ ？": 2,
 		"https://example.com/uo?": 0,
 	} {
 		t.Run(text, func(t *testing.T) {
@@ -36,12 +36,16 @@ func TestPunctuatedReactionCountsWithoutReview(t *testing.T) {
 	for text, units := range map[string]uint64{
 		"うぉ？": 1, "どわー！？！？": 1, "うおうお！！": 2,
 		"うぉうぉ": 2, "うぉ うぉ": 2, "うぉ　うぉ？！": 2,
+		"うお䲜どわー": 3, " うお　䲜\nどわー ": 3, "\n ♓️ ♓ ♓️ ": 3,
+		"うお すごい うお": 2, "うおすごいうお": 2, "うお座、うおすごいうお": 2,
+		"ウオｗｗ！うおw": 2, "\n どわー！　": 1,
 		"♓️♓️": 2, "♓ ♓️？！": 2, strings.Repeat("♓️", 22): 22,
 	} {
 		t.Run(text, func(t *testing.T) {
 			d := testDetector(t)
 			d.words["うぉ"] = true
 			d.words["♓️"] = true
+			d.words["䲜"] = true
 			s := testShadow(t)
 			s.detector = d
 			m := testMessage(text)
@@ -71,12 +75,15 @@ func TestPunctuatedHeldReactionResolvesOnce(t *testing.T) {
 		"%E3%81%86%E3%81%89%E3%81%86%E3%81%89":  2,
 		"%E3%81%86%E3%81%89 %E3%81%86%E3%81%89": 2,
 		"♓️♓️":                                  2, strings.Repeat("♓️", 22): 22,
-		url.PathEscape("♓️ ♓"): 2,
+		url.PathEscape("♓️ ♓"): 2, url.PathEscape("うおすごいうお"): 2,
+		url.PathEscape(" うお䲜どわー\n"): 3,
 	} {
 		t.Run(text, func(t *testing.T) {
 			a, f, out := reviewSetup(t)
 			a.detector.words["うぉ"] = true
 			a.detector.words["♓️"] = true
+			a.detector.words["䲜"] = true
+			a.detector.words["どわー"] = true
 			f.source.Content = text
 			r, _ := a.snapshot(reviewID)
 			r.Text, r.Revision = text, contentRevision(f.source)
@@ -87,7 +94,7 @@ func TestPunctuatedHeldReactionResolvesOnce(t *testing.T) {
 			runReview(t, a, f, out.Release)
 			oldNotice := f.replies[0].Content
 			a = reloadReview(t, a)
-			words := []string{"うお", "うぉ", "♓️"}
+			words := []string{"うお", "うぉ", "♓️", "䲜", "どわー"}
 			view := fixedView(text, words)
 			if view.LiteralUnits == 0 && len(view.Candidates) == 1 {
 				view = fixedView(view.Candidates[0], words)

@@ -138,6 +138,8 @@ func TestTransformedExactAndRepetitionCountsWithoutAI(t *testing.T) {
 	}{
 		{"e38186e3818a", 1}, {"e38186e3818ae38186e3818a", 2},
 		{"うおe38186e3818a", 2},
+		{hex.EncodeToString([]byte("うおw、うおw")), 2},
+		{url.PathEscape("うおすごいうお"), 2},
 		{"75756f", 0}, {"756f756f756f", 3}, {`\u3046\u304a`, 1},
 		{"%E3%81%86%E3%81%8A", 1}, {"うお e38186e3818a", 2},
 		{"%E3%81%86%E3%81%89%E3%81%86%E3%81%89", 2},
@@ -166,7 +168,7 @@ func TestTransformedAIIntegration(t *testing.T) {
 		want                         uint64
 	}{
 		{"ど、どわー", "/classify", "mockery", "baseline", 200, false, 1},
-		{"うおw、うおw", "/classify/laughter", "mockery", "laughter", 200, false, 1},
+		{"うおw、それは無理", "/classify/laughter", "mockery", "laughter", 200, false, 1},
 		{"「うおw」は説明です", "/classify/laughter", "other", "laughter", 200, false, 0},
 		{"ど、どわー", "/classify", "uncertain", "baseline", 200, false, 0},
 		{"ど、どわー", "/classify", "mockery", "baseline", 200, true, 0},

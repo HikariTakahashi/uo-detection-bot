@@ -253,8 +253,7 @@ func (d *detector) handleMessage(s messageClient, event *discordgo.MessageCreate
 	return d.countAndReply(s, event.Author.ID, event.Reference(), increment, false)
 }
 
-// repetitionCount checks the whole message against the repeated reactions
-// enabled by this detector's vocabulary.
+// repetitionCount counts non-overlapping reactions in the configured vocabulary.
 func (d *detector) repetitionCount(content string) uint64 {
 	words := make([]string, 0, len(d.words))
 	for word := range d.words {
